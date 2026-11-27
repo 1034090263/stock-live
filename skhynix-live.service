@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/home/hssw/lxc/skhynix-live
-ExecStart=/usr/bin/python3 server.py 8765
+ExecStart=/home/hssw/lxc/skhynix-live/.venv/bin/python server.py 8765
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=10

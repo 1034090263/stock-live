@@ -2,14 +2,14 @@
 """韩股 + 美股实时行情网页的本地数据服务。
 
 浏览器不能直接跨域请求这些行情接口，这个脚本负责转发、整理数据并提供 index.html。
-只用 Python 标准库。
+除雅虎请求用到 curl_cffi（装在项目 .venv）外只用 Python 标准库。
 
-数据来源（都能在国内直接访问）:
+数据来源（除雅虎外都能在国内直接访问）:
   - 实时报价（含盘前/盘后/NXT 报价）: Naver 财经，KRX 和美股都标明 0 延迟
   - 韩股分钟线、日线 / 美股日线: Naver 财经
-  - 美股分钟线（仅正常交易时段）: 腾讯财经
+  - 美股分钟线: 雅虎（含盘前/盘后，经本机 Clash 代理）；不可用时用腾讯（仅正常时段）
   - 股票搜索（中文名）: 东方财富
-  - 美股盘前/盘后、韩股 NXT 盘前分钟走势: 国内能访问的接口都不提供，
+  - 韩股 NXT 盘前分钟走势（以及雅虎不可用时的美股盘前/盘后）: 没有可用接口，
     由本服务在运行期间每 15 秒记录一次报价，存在 data/ext/ 下
 
 用法:
@@ -335,6 +335,51 @@ def us_minute(sym, ndays):
     return pts
 
 
+# 雅虎是唯一能拿到美股盘前/盘后分钟线的来源，但在大陆被屏蔽，只有它走本机 Clash 代理。
+# 雅虎会按 TLS 指纹拒绝非浏览器请求（返回 429），所以用 curl_cffi 模拟 Chrome（装在项目 .venv 里）。
+# 没装 curl_cffi、代理没开或雅虎出错时冷却一段时间，期间退回 腾讯正常时段 + 本机记录。
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+YAHOO_PROXY = os.environ.get("YAHOO_PROXY", "http://127.0.0.1:7897")
+YAHOO_COOLDOWN = 600
+_yahoo = {"down_until": 0.0, "last_error": None}
+
+
+def yahoo_get(url, ttl):
+    now = time.time()
+    hit = _cache.get(url)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    resp = cffi_requests.get(url, impersonate="chrome", timeout=15,
+                             proxies={"http": YAHOO_PROXY, "https": YAHOO_PROXY})
+    resp.raise_for_status()
+    data = resp.json()
+    _cache[url] = (now, data)
+    return data
+
+
+def yahoo_minute(sym, ndays):
+    """雅虎 1 分钟线，含盘前和盘后；不可用时返回 None。"""
+    if cffi_requests is None or time.time() < _yahoo["down_until"]:
+        return None
+    ticker = sym.split(".")[0]
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}"
+           f"?interval=1m&range={'1d' if ndays == 1 else '5d'}&includePrePost=true")
+    try:
+        res = yahoo_get(url, 20)["chart"]["result"][0]
+    except Exception as exc:
+        _yahoo.update(down_until=time.time() + YAHOO_COOLDOWN, last_error=str(exc))
+        sys.stderr.write(f"[yahoo] {sym}: {exc}，{YAHOO_COOLDOWN // 60} 分钟内改用腾讯 + 本机记录\n")
+        return None
+    _yahoo["last_error"] = None
+    q = res["indicators"]["quote"][0]
+    return [{"t": t, "p": round(c, 4), "v": v or 0}
+            for t, c, v in zip(res.get("timestamp") or [], q.get("close") or [], q.get("volume") or [])
+            if c is not None]
+
+
 def session_windows(market, day):
     tz = tz_of(market)
     base = datetime.strptime(day, "%Y%m%d")
@@ -368,8 +413,12 @@ def series(sym, rng):
         with ThreadPoolExecutor(max_workers=5) as pool:
             chunks = pool.map(lambda d: kr_minute_day(sym, d, 15 if d == today else 3600), trade_days)
         pts = [p for chunk in chunks for p in chunk]
+        ext_source = "record"
     else:
-        pts = us_minute(sym, days)
+        pts = yahoo_minute(sym, days)
+        ext_source = "yahoo" if pts else "record"
+        if not pts:
+            pts = us_minute(sym, days)
     local_day = lambda t: datetime.fromtimestamp(t, tz).strftime("%Y%m%d")
 
     # 正常时段的交易日 + 本机记录过盘前/盘后的日子（例如今天开盘前），取最近 days 个
@@ -379,10 +428,13 @@ def series(sym, rng):
     pts = [p for p in pts if local_day(p["t"]) in show_days]
 
     windows = {d: session_windows(market, d) for d in show_days}
+    # 雅虎已覆盖盘前/盘后时，本机记录只用来补雅虎最后一根之后的最新几笔
+    covered_until = pts[-1]["t"] + 60 if ext_source == "yahoo" and pts else 0
     for d in show_days:
         per_min = {}
         for t, price in ext_ticks(sym, d):   # 同一分钟只保留最后一笔
-            per_min[int(t // 60)] = (t, price)
+            if t >= covered_until:
+                per_min[int(t // 60)] = (t, price)
         pts += [{"t": t, "p": price, "v": 0, "rec": 1} for t, price in per_min.values()]
     pts.sort(key=lambda p: p["t"])
     for p in pts:
@@ -391,7 +443,7 @@ def series(sym, rng):
     prev = [r for r in daily if show_days and r["d"] < show_days[0]]
     return {
         "kind": "minute", "sym": sym, "market": market, "tz": MARKETS[market]["tz"],
-        "days": show_days, "sessions": windows,
+        "days": show_days, "sessions": windows, "extSource": ext_source,
         "prevClose": prev[-1]["p"] if prev else None,
         "points": pts,
     }

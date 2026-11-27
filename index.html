@@ -255,8 +255,8 @@ footer { margin-top: 18px; color: var(--text-muted); font-size: 12px; line-heigh
   </div>
 
   <footer>
-    报价：Naver 财经（KRX 与美股均为实时）。分时：韩股 Naver（含 NXT 盘后），美股腾讯（正常时段）。
-    美股盘前/盘后、韩股 NXT 盘前的走势在国内没有可用的分钟数据，由本机服务在运行期间每 15 秒记录一次报价，服务没运行时的部分没有记录。<br>
+    报价：Naver 财经（KRX 与美股均为实时）。分时：韩股 Naver（含 NXT 盘后）；美股雅虎（含盘前/盘后，经本机 Clash 代理），雅虎不可用时改用腾讯（正常时段）加本机记录。
+    韩股 NXT 盘前由本机服务每 15 秒记录报价。<br>
     对比模式按涨跌幅（%）对齐：今日分时以各自前收为基准、按各自交易时段对齐；其他范围以区间第一个点为基准。红涨绿跌。仅供参考，不构成投资建议。
   </footer>
 </div>
@@ -308,8 +308,8 @@ footer { margin-top: 18px; color: var(--text-muted); font-size: 12px; line-heigh
   // ---------- 格式化 ----------
   const nfs = {};
   const nf = d => nfs[d] || (nfs[d] = new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
-  const decOf = (market, v) => market === 'KR' ? 0 : (Math.abs(v) < 1 ? 4 : 2);
-  const fmtP = (v, market) => (v == null || isNaN(v)) ? '—' : nf(decOf(market, v)).format(v);
+  const decOf = market => market === 'KR' ? 0 : 2;   // 涨跌额小于 1 美元时也保持两位小数
+  const fmtP = (v, market) => (v == null || isNaN(v)) ? '—' : nf(decOf(market)).format(v);
   const sgn = n => n > 0 ? '+' : n < 0 ? '−' : '';
   const fmtSP = (v, market) => (v == null || isNaN(v)) ? '—' : sgn(v) + fmtP(Math.abs(v), market);
   const fmtPct = n => (n == null || isNaN(n)) ? '—' : sgn(n) + Math.abs(n).toFixed(2) + '%';
@@ -673,7 +673,7 @@ footer { margin-top: 18px; color: var(--text-muted); font-size: 12px; line-heigh
       for (const w of D.wins) {
         if (w.id === 'reg') continue;
         const inW = pts.filter(p => p.s === w.id);
-        bands.push({ x: xOf({ t: w.start }), x2: xOf({ t: w.end }), label: SESS_LABEL[market][w.id] + (inW.some(p => p.rec) ? ' · 本机记录' : ''), empty: !inW.length });
+        bands.push({ x: xOf({ t: w.start }), x2: xOf({ t: w.end }), label: SESS_LABEL[market][w.id] + (S.extSource === 'yahoo' && market === 'US' ? ' · 雅虎' : inW.some(p => p.rec) ? ' · 本机记录' : ''), empty: !inW.length });
       }
       const todayLocal = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date()).replace(/-/g, '');
       note = `${D.day === todayLocal ? '' : '最近交易日 '}${mmdd(D.day)} · ${TZ_LABEL[market]}（${market === 'KR' ? '北京时间比韩国慢 1 小时' : '北京时间比美东快 13 小时，夏令时快 12 小时'}）`;
@@ -683,7 +683,7 @@ footer { margin-top: 18px; color: var(--text-muted); font-size: 12px; line-heigh
       if (!isDay) {
         let prev = '';
         pts.forEach((p, i) => { const d = fmtT(p.t, tz, true).slice(0, 5); if (d !== prev) { ticks.push({ x: xOf(p, i), label: d, strong: i > 0 }); prev = d; } });
-        note = `每格一个交易日 · ${TZ_LABEL[market]} · 含盘后${market === 'US' ? '（本机记录部分）' : ''}`;
+        note = `每格一个交易日 · ${TZ_LABEL[market]} · ${market === 'US' ? (S.extSource === 'yahoo' ? '含盘前盘后（雅虎）' : '盘前盘后仅本机记录部分') : '含 NXT 盘后'}`;
       } else {
         const long = state.range !== '1m', every = Math.max(1, Math.round(n / 6));
         for (let i = 0; i < n; i += every) ticks.push({ x: xOf(pts[i], i), label: long ? pts[i].d.slice(2, 4) + '/' + mmdd(pts[i].d) : mmdd(pts[i].d) });
