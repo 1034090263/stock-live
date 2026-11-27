@@ -1,0 +1,14 @@
+[Unit]
+Description=股票实时行情网页 skhynix-live (http://127.0.0.1:8765)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/hssw/lxc/skhynix-live
+ExecStart=/usr/bin/python3 server.py 8765
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
