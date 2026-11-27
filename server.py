@@ -18,7 +18,10 @@
 然后打开 http://127.0.0.1:8765/?code=000660 （美股如 ?code=MU.O，对比 &vs=SKHY.O）
 """
 import json
+import os
 import re
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -394,6 +397,54 @@ def series(sym, rng):
     }
 
 
+# ---------------- 桌面浮窗开关 ----------------
+
+FLOAT_UNIT = "stock-float.service"
+FLOAT_UNIT_FILE = HERE / FLOAT_UNIT   # 用绝对路径启用：disable 会连同链接一起删掉，下次必须重新链接
+FLOAT_LOCK = Path.home() / ".config" / "stock-float" / "lock"
+
+
+def systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=20)
+
+
+def float_pid():
+    """浮窗把自己的 PID 写在锁文件里；进程还在且确实是浮窗才算在运行。"""
+    try:
+        pid = int(FLOAT_LOCK.read_text().strip())
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    return pid if b"float_widget.py" in cmd else None
+
+
+def float_status():
+    return {
+        "running": float_pid() is not None,
+        "autostart": systemctl("is-enabled", FLOAT_UNIT).stdout.strip() == "enabled",
+        "desktop": systemctl("is-active", "graphical-session.target").stdout.strip() == "active",
+    }
+
+
+def float_set(on):
+    if on:
+        if systemctl("is-active", "graphical-session.target").stdout.strip() != "active":
+            raise RuntimeError("桌面还没登录，浮窗无法显示")
+        r = systemctl("enable", "--now", str(FLOAT_UNIT_FILE))
+    else:
+        r = systemctl("disable", "--now", FLOAT_UNIT)
+        pid = float_pid()   # 不是由服务启动的浮窗（比如手动运行的）也一并关掉
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "systemctl 执行失败")
+    for _ in range(30):   # 等浮窗真正出现/退出，最多 3 秒
+        if (float_pid() is not None) == on:
+            break
+        time.sleep(0.1)
+    return float_status()
+
+
 # ---------------- HTTP ----------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -405,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         try:
+            if url.path == "/api/float":
+                return self._json(200, float_status())
             if url.path == "/api/search":
                 text = q.get("q", [""])[0].strip()[:30]
                 return self._json(200, em_suggest(text) if text else [])
@@ -427,6 +480,24 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"[upstream] {self.path}: {exc}\n")
             return self._json(502, {"error": f"上游数据获取失败: {exc}"})
         self._json(200, data)
+
+    def do_POST(self):
+        if urllib.parse.urlparse(self.path).path != "/api/float":
+            return self._json(404, {"error": "not found"})
+        # 只接受本页面发来的请求：别的网站可以让浏览器往本机端口发 POST，但带不上这里的 Origin，
+        # 而 JSON 的 Content-Type 会触发跨域预检，本服务不响应预检
+        host, port = self.server.server_address[:2]
+        allowed = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+        if self.headers.get("Origin") not in allowed or "application/json" not in (self.headers.get("Content-Type") or ""):
+            return self._json(403, {"error": "forbidden"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            return self._json(200, float_set(bool(body.get("on"))))
+        except RuntimeError as exc:
+            return self._json(409, {"error": str(exc)})
+        except Exception as exc:
+            sys.stderr.write(f"[float] {exc}\n")
+            return self._json(500, {"error": f"操作失败: {exc}"})
 
     def _json(self, status, obj):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"),

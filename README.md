@@ -25,9 +25,22 @@ systemctl --user restart skhynix-live     # 改代码后重启
 journalctl --user -u skhynix-live -f      # 日志
 ```
 
-服务文件就是仓库里的 `skhynix-live.service`，用 `systemctl --user enable <绝对路径>` 链接，项目搬家后要重新链接。不要再手动 `python3 server.py`，会和服务抢 8765 端口。
+服务文件就是仓库里的 `skhynix-live.service`，用 `systemctl --user enable <绝对路径>` 链接；`disable` 会连链接一起删掉，重新启用时也要写绝对路径，项目搬家后同样要重新启用。不要再手动 `python3 server.py`，会和服务抢 8765 端口。
 
 只用 Python 标准库，没有第三方依赖。
+
+## 桌面浮窗
+
+`float_widget.py`：置顶的小浮窗，显示自选股的价格、涨跌幅、当日走势线，美股非交易时段显示盘前/盘后涨跌（● 表示该时段正在交易）。数据取自上面的本机服务，所以浮窗开着时，自选股的盘前/盘后走势会一直被记录。
+
+- 左键拖动移动位置，双击某只股票打开行情网页，悬停看详情
+- 右键：添加股票（可搜中文名）、移除、上移/下移、开关走势线、退出
+- 自选列表和位置保存在 `~/.config/stock-float/config.json`
+- **在行情网页右上角的"桌面浮窗"按钮里打开/关闭**：打开后登录桌面时也会自动打开，关闭后不再自动打开；从浮窗右键菜单退出则只关这一次
+- 由 systemd 用户服务 `stock-float.service`（仓库里这份）运行，跟随桌面会话；网页通过本机服务调用 `systemctl --user` 开关，只接受本页面发出的请求
+- 只会运行一个实例
+
+需要系统自带的 GTK3（`python3-gi`），Ubuntu 默认已装。
 
 ## 数据来源
 

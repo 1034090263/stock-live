@@ -1,0 +1,12 @@
+[Unit]
+Description=行情桌面浮窗（skhynix-live，在行情网页上开关）
+PartOf=graphical-session.target
+After=graphical-session.target skhynix-live.service
+
+[Service]
+ExecStart=/usr/bin/python3 /home/hssw/lxc/skhynix-live/float_widget.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
